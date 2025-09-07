@@ -1,0 +1,70 @@
+name: build-and-deploy
+on:
+  push:
+    branches: [ "main" ]
+  workflow_dispatch: {}
+  schedule:
+    - cron: '17 2 * * *'  # nightly
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with: { python-version: '3.11' }
+
+      - name: Install Python deps
+        run: |
+          pip install -r requirements.txt
+
+      - name: Generate data
+        env:
+          AFFILIATE_ID: ${{ secrets.AFFILIATE_ID }}
+        run: |
+          # If you want to scrape fresh, add: python scripts/scrape.py
+          python scripts/enrich.py
+          python scripts/build_index.py
+          python scripts/sitemap.py
+
+      - name: Build static site
+        working-directory: site
+        run: |
+          npm i
+          npm run build
+
+      - name: Decide provider
+        id: decide
+        run: |
+          if [ -n "${{ secrets.VERCEL_TOKEN }}" ] && [ -n "${{ secrets.VERCEL_ORG_ID }}" ] && [ -n "${{ secrets.VERCEL_PROJECT_ID }}" ]; then
+            echo "provider=vercel" >> $GITHUB_OUTPUT
+          elif [ -n "${{ secrets.CF_API_TOKEN }}" ] && [ -n "${{ secrets.CF_ACCOUNT_ID }}" ] && [ -n "${{ secrets.CF_PAGES_PROJECT }}" ]; then
+            echo "provider=cloudflare" >> $GITHUB_OUTPUT
+          else
+            echo "No deploy provider secrets set. Skipping deploy."
+            echo "provider=none" >> $GITHUB_OUTPUT
+
+      - name: Deploy to Vercel
+        if: steps.decide.outputs.provider == 'vercel'
+        uses: amondnet/vercel-action@v25
+        with:
+          vercel-token: ${{ secrets.VERCEL_TOKEN }}
+          vercel-args: '--prod'
+          working-directory: site
+          github-comment: false
+          scope: ${{ secrets.VERCEL_ORG_ID }}
+          # The action will read VERCEL_PROJECT_ID from env
+        env:
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+
+      - name: Deploy to Cloudflare Pages
+        if: steps.decide.outputs.provider == 'cloudflare'
+        uses: cloudflare/pages-action@v1
+        with:
+          apiToken: ${{ secrets.CF_API_TOKEN }}
+          accountId: ${{ secrets.CF_ACCOUNT_ID }}
+          projectName: ${{ secrets.CF_PAGES_PROJECT }}
+          directory: site/out
+          gitHubToken: ${{ secrets.GITHUB_TOKEN }}
